@@ -1,0 +1,65 @@
+---
+import Base from '../layouts/Base.astro';
+import Header from '../components/Header.astro';
+import Footer from '../components/Footer.astro';
+---
+<Base title="Contacto">
+  <Header />
+  <main class="pt-[72px] min-h-screen bg-gradient-to-br from-gray-50 to-primary-50/30">
+    <section class="py-16">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6">
+        <div class="text-center mb-14">
+          <h1 class="text-4xl font-extrabold mb-4">Contáctanos</h1>
+          <p class="text-lg text-gray-500 max-w-2xl mx-auto">Estamos aquí para ayudarte. Comunícate con nosotros por cualquier medio.</p>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-12">
+          <div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-6 mb-8">
+              <div class="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
+                <div class="text-3xl mb-3">📍</div>
+                <h3 class="font-bold mb-1">Dirección</h3>
+                <p class="text-sm text-gray-500">Calle Principal #123, Colonia Centro, Ciudad</p>
+              </div>
+              <div class="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
+                <div class="text-3xl mb-3">📞</div>
+                <h3 class="font-bold mb-1">Teléfono</h3>
+                <p class="text-sm text-gray-500">(555) 0100<br/>(555) 0101</p>
+              </div>
+              <div class="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
+                <div class="text-3xl mb-3">✉️</div>
+                <h3 class="font-bold mb-1">Email</h3>
+                <p class="text-sm text-gray-500">info@vetcare.com<br/>citas@vetcare.com</p>
+              </div>
+              <div class="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
+                <div class="text-3xl mb-3">🕐</div>
+                <h3 class="font-bold mb-1">Horario</h3>
+                <p class="text-sm text-gray-500">Lun-Vie: 8:00-20:00<br/>Sáb: 9:00-14:00</p>
+              </div>
+            </div>
+          </div>
+          <div class="bg-white p-8 rounded-3xl border border-gray-100 shadow-xl shadow-gray-200/50">
+            <h2 class="text-xl font-bold mb-6">Envíanos un mensaje</h2>
+            <form class="space-y-4">
+              <div>
+                <label class="text-sm font-semibold block mb-1.5">Nombre</label>
+                <input type="text" placeholder="Tu nombre" class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl text-sm focus:border-primary-400 outline-none transition-all" />
+              </div>
+              <div>
+                <label class="text-sm font-semibold block mb-1.5">Email</label>
+                <input type="email" placeholder="tu@email.com" class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl text-sm focus:border-primary-400 outline-none transition-all" />
+              </div>
+              <div>
+                <label class="text-sm font-semibold block mb-1.5">Mensaje</label>
+                <textarea rows="4" placeholder="¿En qué podemos ayudarte?" class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl text-sm focus:border-primary-400 outline-none transition-all resize-none"></textarea>
+              </div>
+              <button type="submit" class="w-full py-3.5 text-sm font-bold text-white bg-gradient-to-r from-primary-500 to-primary-600 hover:from-primary-600 hover:to-primary-700 rounded-xl shadow-lg shadow-primary-500/25 transition-all hover:-translate-y-0.5">
+                Enviar Mensaje
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <Footer />
+</Base>

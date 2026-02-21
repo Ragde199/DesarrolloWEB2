@@ -1,0 +1,77 @@
+---
+import Base from '../layouts/Base.astro';
+import Header from '../components/Header.astro';
+import Footer from '../components/Footer.astro';
+import { getUserFromRequest } from '../lib/auth';
+
+const user = getUserFromRequest(Astro.request);
+if (user) return Astro.redirect(user.role === 'ADMIN' ? '/admin' : '/dashboard');
+
+let error = '';
+if (Astro.request.method === 'POST') {
+  const form = await Astro.request.formData();
+  const email = form.get('email') as string;
+  const password = form.get('password') as string;
+
+  try {
+    const res = await fetch(new URL('/api/auth/login', Astro.url).toString(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          'Location': data.user.role === 'ADMIN' ? '/admin' : '/dashboard',
+          'Set-Cookie': `vetcare_token=${data.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60*60*24*7}`,
+        },
+      });
+    }
+    error = data.error || 'Error al iniciar sesión';
+  } catch (e) {
+    error = 'Error de conexión';
+  }
+}
+---
+<Base title="Iniciar Sesión">
+  <Header />
+  <main class="min-h-screen flex items-center justify-center px-4 pt-[72px] bg-gradient-to-br from-gray-50 via-primary-50/30 to-blue-50/20">
+    <div class="w-full max-w-md">
+      <div class="bg-white rounded-3xl shadow-2xl shadow-gray-200/50 border border-gray-100 p-8">
+        <div class="text-center mb-8">
+          <div class="w-16 h-16 bg-gradient-to-br from-primary-500 to-primary-600 rounded-2xl flex items-center justify-center text-3xl mx-auto mb-4 shadow-lg shadow-primary-500/25">🐾</div>
+          <h1 class="text-2xl font-extrabold">Bienvenido de vuelta</h1>
+          <p class="text-gray-500 text-sm mt-1">Inicia sesión en tu cuenta VetCare</p>
+        </div>
+
+        {error && <div class="bg-red-50 text-red-700 text-sm p-3 rounded-xl mb-4 border border-red-100">{error}</div>}
+
+        <form method="POST" class="space-y-4">
+          <div>
+            <label class="block text-sm font-semibold mb-1.5" for="email">Email</label>
+            <input id="email" name="email" type="email" required placeholder="tu@email.com" class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl text-sm focus:border-primary-400 focus:ring-4 focus:ring-primary-500/10 outline-none transition-all" />
+          </div>
+          <div>
+            <label class="block text-sm font-semibold mb-1.5" for="password">Contraseña</label>
+            <input id="password" name="password" type="password" required placeholder="••••••••" class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl text-sm focus:border-primary-400 focus:ring-4 focus:ring-primary-500/10 outline-none transition-all" />
+          </div>
+          <button type="submit" class="w-full py-3.5 text-sm font-bold text-white bg-gradient-to-r from-primary-500 to-primary-600 hover:from-primary-600 hover:to-primary-700 rounded-xl shadow-lg shadow-primary-500/25 hover:shadow-primary-500/40 transition-all hover:-translate-y-0.5">
+            Iniciar Sesión
+          </button>
+        </form>
+
+        <div class="mt-6 text-center">
+          <p class="text-sm text-gray-500">¿No tienes cuenta? <a href="/registro" class="font-semibold text-primary-600 hover:text-primary-700">Regístrate aquí</a></p>
+        </div>
+
+        <div class="mt-6 p-4 bg-gray-50 rounded-xl">
+          <p class="text-xs font-semibold text-gray-500 mb-2">Cuentas de prueba:</p>
+          <p class="text-xs text-gray-400">Admin: admin@vetcare.com / admin123</p>
+          <p class="text-xs text-gray-400">Cliente: cliente@ejemplo.com / cliente123</p>
+        </div>
+      </div>
+    </div>
+  </main>
+</Base>

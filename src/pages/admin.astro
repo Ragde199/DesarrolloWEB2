@@ -1,0 +1,756 @@
+---
+import Base from '../layouts/Base.astro';
+import Header from '../components/Header.astro';
+import { getUserFromRequest, hashPassword } from '../lib/auth';
+import db from '../lib/db';
+
+const user = getUserFromRequest(Astro.request);
+if (!user || user.role !== 'ADMIN') return Astro.redirect('/login');
+
+// Handle admin actions
+if (Astro.request.method === 'POST') {
+  const form = await Astro.request.formData();
+  const action = form.get('action') as string;
+
+  // --- CLIENTS ---
+  if (action === 'add_client') {
+    const email = form.get('email') as string;
+    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+    if (!existing) {
+      const pw = hashPassword(form.get('password') as string || 'cliente123');
+      db.prepare('INSERT INTO users (name, email, password, phone, address, role) VALUES (?, ?, ?, ?, ?, ?)').run(
+        form.get('name'), email, pw, form.get('phone') || '', form.get('address') || '', 'CLIENT'
+      );
+    }
+    return Astro.redirect('/admin?tab=clients');
+  }
+  if (action === 'update_client') {
+    db.prepare('UPDATE users SET name = ?, phone = ?, address = ? WHERE id = ? AND role = ?').run(
+      form.get('name'), form.get('phone') || '', form.get('address') || '', Number(form.get('id')), 'CLIENT'
+    );
+    return Astro.redirect('/admin?tab=clients');
+  }
+  if (action === 'delete_client') {
+    db.prepare("DELETE FROM users WHERE id = ? AND role = 'CLIENT'").run(Number(form.get('id')));
+    return Astro.redirect('/admin?tab=clients');
+  }
+
+  // --- PETS ---
+  if (action === 'add_pet') {
+    db.prepare('INSERT INTO pets (user_id, name, species, breed, age, weight) VALUES (?, ?, ?, ?, ?, ?)').run(
+      Number(form.get('user_id')), form.get('name'), form.get('species'), form.get('breed') || '', Number(form.get('age') || 0), Number(form.get('weight') || 0)
+    );
+    return Astro.redirect('/admin?tab=pets');
+  }
+  if (action === 'update_pet') {
+    db.prepare('UPDATE pets SET name = ?, species = ?, breed = ?, age = ?, weight = ? WHERE id = ?').run(
+      form.get('name'), form.get('species'), form.get('breed') || '', Number(form.get('age') || 0), Number(form.get('weight') || 0), Number(form.get('id'))
+    );
+    return Astro.redirect('/admin?tab=pets');
+  }
+  if (action === 'delete_pet') {
+    db.prepare('DELETE FROM pets WHERE id = ?').run(Number(form.get('id')));
+    return Astro.redirect('/admin?tab=pets');
+  }
+  if (action === 'add_record') {
+    db.prepare('INSERT INTO medical_records (pet_id, type, title, description) VALUES (?, ?, ?, ?)').run(
+      Number(form.get('pet_id')), form.get('type'), form.get('title'), form.get('description') || ''
+    );
+    return Astro.redirect('/admin?tab=pets');
+  }
+
+  // --- APPOINTMENTS ---
+  if (action === 'add_appointment') {
+    const userId = Number(form.get('user_id'));
+    const petId = Number(form.get('pet_id'));
+    const serviceId = Number(form.get('service_id'));
+    const dateTime = form.get('date_time') as string;
+    const status = form.get('status') || 'PENDING';
+    const notes = form.get('notes') || '';
+
+    // Validar que la mascota pertenezca al cliente
+    const petOwner = db.prepare('SELECT user_id FROM pets WHERE id = ?').get(petId) as any;
+    if (!petOwner || petOwner.user_id !== userId) {
+      return Astro.redirect('/admin?tab=appointments&error=pet_mismatch');
+    }
+
+    // Validar que la fecha no sea en el pasado
+    if (new Date(dateTime) < new Date()) {
+      return Astro.redirect('/admin?tab=appointments&error=past_date');
+    }
+
+    // Validar que no haya cita duplicada (misma mascota, mismo día y hora)
+    const duplicate = db.prepare('SELECT id FROM appointments WHERE pet_id = ? AND date_time = ? AND status != ?').get(petId, dateTime, 'CANCELLED') as any;
+    if (duplicate) {
+      return Astro.redirect('/admin?tab=appointments&error=duplicate');
+    }
+
+    db.prepare('INSERT INTO appointments (user_id, pet_id, service_id, date_time, status, notes) VALUES (?, ?, ?, ?, ?, ?)').run(
+      userId, petId, serviceId, dateTime, status, notes
+    );
+    return Astro.redirect('/admin?tab=appointments');
+  }
+  if (action === 'update_appointment') {
+    const apptId = Number(form.get('id'));
+    const newStatus = form.get('status') as string;
+    const newNotes = form.get('notes') || '';
+    const newDateTime = form.get('date_time') as string;
+    const newServiceId = form.get('service_id');
+    const newPetId = form.get('pet_id');
+
+    // Si se cambian fecha, servicio o mascota (edición completa)
+    if (newDateTime && newServiceId && newPetId) {
+      const appt = db.prepare('SELECT user_id FROM appointments WHERE id = ?').get(apptId) as any;
+      if (appt) {
+        // Validar que la mascota pertenezca al cliente de la cita
+        const petOwner = db.prepare('SELECT user_id FROM pets WHERE id = ?').get(Number(newPetId)) as any;
+        if (!petOwner || petOwner.user_id !== appt.user_id) {
+          return Astro.redirect('/admin?tab=appointments&error=pet_mismatch');
+        }
+        // Validar fecha no pasada
+        if (new Date(newDateTime) < new Date()) {
+          return Astro.redirect('/admin?tab=appointments&error=past_date');
+        }
+        // Validar duplicados (excluyendo la cita actual)
+        const dup = db.prepare('SELECT id FROM appointments WHERE pet_id = ? AND date_time = ? AND status != ? AND id != ?').get(Number(newPetId), newDateTime, 'CANCELLED', apptId) as any;
+        if (dup) {
+          return Astro.redirect('/admin?tab=appointments&error=duplicate');
+        }
+        db.prepare('UPDATE appointments SET pet_id = ?, service_id = ?, date_time = ?, status = ?, notes = ? WHERE id = ?').run(
+          Number(newPetId), Number(newServiceId), newDateTime, newStatus, newNotes, apptId
+        );
+      }
+    } else {
+      // Solo cambio de estado y notas
+      db.prepare('UPDATE appointments SET status = ?, notes = ? WHERE id = ?').run(
+        newStatus, newNotes, apptId
+      );
+    }
+    return Astro.redirect('/admin?tab=appointments');
+  }
+  if (action === 'delete_appointment') {
+    db.prepare('DELETE FROM appointments WHERE id = ?').run(Number(form.get('id')));
+    return Astro.redirect('/admin?tab=appointments');
+  }
+
+  // --- PRODUCTS ---
+  if (action === 'add_product') {
+    const slug = (form.get('name') as string).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'');
+    db.prepare('INSERT INTO products (category_id, name, slug, description, price, stock) VALUES (?, ?, ?, ?, ?, ?)').run(
+      Number(form.get('category_id')), form.get('name'), slug, form.get('description') || '', Number(form.get('price')), Number(form.get('stock'))
+    );
+    return Astro.redirect('/admin?tab=products');
+  }
+  if (action === 'update_stock') {
+    db.prepare('UPDATE products SET stock = ? WHERE id = ?').run(Number(form.get('stock')), Number(form.get('id')));
+    return Astro.redirect('/admin?tab=products');
+  }
+}
+
+// --- FETCH DATA ---
+const totalClients = (db.prepare("SELECT COUNT(*) as c FROM users WHERE role='CLIENT'").get() as any).c;
+const totalPets = (db.prepare('SELECT COUNT(*) as c FROM pets').get() as any).c;
+const today = new Date(); today.setHours(0,0,0,0);
+const tomorrow = new Date(today); tomorrow.setDate(tomorrow.getDate()+1);
+const todayAppts = (db.prepare('SELECT COUNT(*) as c FROM appointments WHERE date_time >= ? AND date_time < ?').get(today.toISOString(), tomorrow.toISOString()) as any).c;
+const pendingAppts = (db.prepare("SELECT COUNT(*) as c FROM appointments WHERE status='PENDING'").get() as any).c;
+const totalProducts = (db.prepare("SELECT COUNT(*) as c FROM products WHERE active=1").get() as any).c;
+const lowStock = (db.prepare("SELECT COUNT(*) as c FROM products WHERE stock <= 5 AND active=1").get() as any).c;
+
+const clients = db.prepare("SELECT * FROM users WHERE role='CLIENT' ORDER BY created_at DESC").all() as any[];
+const allPets = db.prepare(`SELECT p.*, u.name as owner_name FROM pets p JOIN users u ON p.user_id = u.id ORDER BY p.created_at DESC`).all() as any[];
+const records = db.prepare('SELECT * FROM medical_records ORDER BY date DESC').all() as any[];
+const appointments = db.prepare(`
+  SELECT a.*, 
+    COALESCE(u.name, 'Cliente eliminado') as user_name, 
+    COALESCE(u.phone, '') as user_phone, 
+    COALESCE(p.name, 'Mascota eliminada') as pet_name, 
+    COALESCE(p.species, '') as pet_species, 
+    COALESCE(s.name, 'Servicio eliminado') as service_name, 
+    COALESCE(s.price, 0) as service_price
+  FROM appointments a 
+  LEFT JOIN users u ON a.user_id=u.id 
+  LEFT JOIN pets p ON a.pet_id=p.id 
+  LEFT JOIN services s ON a.service_id=s.id
+  ORDER BY a.date_time DESC
+`).all() as any[];
+const errorParam = Astro.url.searchParams.get('error') || '';
+const products = db.prepare('SELECT p.*, c.name as category_name FROM products p JOIN categories c ON p.category_id=c.id ORDER BY p.name').all() as any[];
+const services = db.prepare('SELECT * FROM services WHERE active = 1').all() as any[];
+const categories = db.prepare('SELECT * FROM categories ORDER BY name').all() as any[];
+
+const statusColors: Record<string, string> = {
+  PENDING: 'bg-amber-100 text-amber-800', CONFIRMED: 'bg-blue-100 text-blue-800',
+  CANCELLED: 'bg-red-100 text-red-800', COMPLETED: 'bg-green-100 text-green-800',
+};
+const statusLabels: Record<string, string> = {
+  PENDING:'Pendiente',CONFIRMED:'Confirmada',CANCELLED:'Cancelada',COMPLETED:'Completada',
+};
+const speciesEmoji: Record<string, string> = { 'Perro':'🐕','Gato':'🐈','Ave':'🦜','Conejo':'🐇','Hamster':'🐹','Pez':'🐟','Reptil':'🦎' };
+const tab = Astro.url.searchParams.get('tab') || 'dashboard';
+---
+<Base title="Panel Admin">
+  <Header />
+  <main class="pt-[72px] min-h-screen bg-gray-50">
+    <div class="flex">
+      <!-- Sidebar -->
+      <aside class="hidden lg:block w-64 bg-white border-r border-gray-100 min-h-[calc(100vh-72px)] p-4 sticky top-[72px]">
+        <p class="text-xs font-bold uppercase tracking-wider text-gray-400 px-3 mb-3">Administración</p>
+        <nav class="space-y-1">
+          {[
+            {id:'dashboard',icon:'📊',label:'Dashboard'},
+            {id:'clients',icon:'👥',label:'Clientes'},
+            {id:'pets',icon:'🐾',label:'Mascotas'},
+            {id:'appointments',icon:'📅',label:'Citas'},
+            {id:'products',icon:'📦',label:'Productos'},
+          ].map(item => (
+            <a href={`/admin?tab=${item.id}`} class={`flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-xl transition-all ${tab === item.id ? 'bg-primary-50 text-primary-700' : 'text-gray-600 hover:bg-gray-50'}`}>
+              <span>{item.icon}</span>{item.label}
+            </a>
+          ))}
+        </nav>
+      </aside>
+
+      <div class="flex-1 p-6 lg:p-8 max-w-6xl">
+        <!-- Mobile tabs -->
+        <div class="flex lg:hidden gap-2 mb-6 overflow-x-auto pb-2">
+          {[{id:'dashboard',l:'📊 Dashboard'},{id:'clients',l:'👥 Clientes'},{id:'pets',l:'🐾 Mascotas'},{id:'appointments',l:'📅 Citas'},{id:'products',l:'📦 Productos'}].map(i => (
+            <a href={`/admin?tab=${i.id}`} class={`px-4 py-2 text-sm font-medium rounded-xl whitespace-nowrap ${tab===i.id?'bg-primary-600 text-white':'bg-white text-gray-600 border'}`}>{i.l}</a>
+          ))}
+        </div>
+
+        {/* =================== DASHBOARD =================== */}
+        {tab === 'dashboard' && (
+          <div>
+            <h2 class="text-2xl font-extrabold mb-6">📊 Dashboard</h2>
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+              <div class="bg-white rounded-2xl p-5 border border-gray-100"><div class="flex items-center gap-3"><div class="w-10 h-10 rounded-lg bg-primary-100 text-primary-600 flex items-center justify-center">👥</div><div><p class="text-xl font-extrabold">{totalClients}</p><p class="text-xs text-gray-400">Clientes</p></div></div></div>
+              <div class="bg-white rounded-2xl p-5 border border-gray-100"><div class="flex items-center gap-3"><div class="w-10 h-10 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center">🐾</div><div><p class="text-xl font-extrabold">{totalPets}</p><p class="text-xs text-gray-400">Mascotas</p></div></div></div>
+              <div class="bg-white rounded-2xl p-5 border border-gray-100"><div class="flex items-center gap-3"><div class="w-10 h-10 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center">📅</div><div><p class="text-xl font-extrabold">{todayAppts}</p><p class="text-xs text-gray-400">Citas hoy</p></div></div></div>
+              <div class="bg-white rounded-2xl p-5 border border-gray-100"><div class="flex items-center gap-3"><div class="w-10 h-10 rounded-lg bg-green-100 text-green-600 flex items-center justify-center">📦</div><div><p class="text-xl font-extrabold">{totalProducts}</p><p class="text-xs text-gray-400">Productos</p></div></div></div>
+            </div>
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div class="bg-white rounded-2xl p-6 border border-gray-100">
+                <h3 class="font-bold mb-4">⚠️ Alertas</h3>
+                <div class="space-y-2">
+                  {pendingAppts > 0 && <div class="flex items-center gap-3 p-3 bg-amber-50 rounded-xl text-sm"><span class="text-amber-600 font-bold">{pendingAppts}</span><span class="text-amber-700">citas pendientes de confirmar</span></div>}
+                  {lowStock > 0 && <div class="flex items-center gap-3 p-3 bg-red-50 rounded-xl text-sm"><span class="text-red-600 font-bold">{lowStock}</span><span class="text-red-700">productos con bajo stock</span></div>}
+                  {pendingAppts === 0 && lowStock === 0 && <p class="text-sm text-gray-400 text-center py-4">✅ Todo bajo control</p>}
+                </div>
+              </div>
+              <div class="bg-white rounded-2xl p-6 border border-gray-100">
+                <h3 class="font-bold mb-4">📈 Resumen</h3>
+                <div class="space-y-3">
+                  <div class="flex justify-between text-sm"><span class="text-gray-500">Productos activos</span><span class="font-bold">{totalProducts}</span></div>
+                  <div class="flex justify-between text-sm"><span class="text-gray-500">Mascotas registradas</span><span class="font-bold">{totalPets}</span></div>
+                  <div class="flex justify-between text-sm"><span class="text-gray-500">Citas hoy</span><span class="font-bold">{todayAppts}</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* =================== CLIENTES =================== */}
+        {tab === 'clients' && (
+          <div>
+            <h2 class="text-2xl font-extrabold mb-6">👥 Clientes</h2>
+
+            {/* Agregar cliente */}
+            <details class="bg-white rounded-2xl border border-gray-100 p-6 mb-6">
+              <summary class="cursor-pointer font-bold text-primary-600 text-sm">+ Agregar nuevo cliente</summary>
+              <form method="POST" class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input type="hidden" name="action" value="add_client" />
+                <input name="name" required placeholder="Nombre completo" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <input name="email" type="email" required placeholder="Email" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <input name="phone" placeholder="Teléfono" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <input name="password" placeholder="Contraseña (default: cliente123)" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <textarea name="address" placeholder="Dirección" rows="2" class="sm:col-span-2 px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none resize-none"></textarea>
+                <button type="submit" class="sm:col-span-2 py-2.5 text-sm font-semibold text-white bg-primary-600 hover:bg-primary-700 rounded-lg transition-all">Guardar Cliente</button>
+              </form>
+            </details>
+
+            {/* Tabla de clientes */}
+            <div class="space-y-4">
+              {clients.map((c: any) => {
+                const clientPets = allPets.filter((p: any) => p.user_id === c.id);
+                return (
+                  <div class="bg-white rounded-2xl border border-gray-100 p-5">
+                    <div class="flex flex-col sm:flex-row sm:items-center gap-4">
+                      <div class="w-12 h-12 rounded-full bg-gradient-to-br from-primary-100 to-blue-100 flex items-center justify-center text-xl flex-shrink-0">👤</div>
+                      <div class="flex-1 min-w-0">
+                        <details class="group">
+                          <summary class="cursor-pointer">
+                            <span class="font-bold">{c.name}</span>
+                            <span class="text-sm text-gray-400 ml-2">{c.email}</span>
+                            <span class="text-sm text-gray-400 ml-2">📞 {c.phone || 'Sin tel.'}</span>
+                            <span class="text-xs text-gray-300 ml-2">· {clientPets.length} mascota(s)</span>
+                          </summary>
+                          {/* Editar cliente */}
+                          <form method="POST" class="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2 p-3 bg-gray-50 rounded-lg">
+                            <input type="hidden" name="action" value="update_client" />
+                            <input type="hidden" name="id" value={c.id} />
+                            <input name="name" value={c.name} required placeholder="Nombre" class="px-3 py-2 border border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                            <input name="phone" value={c.phone} placeholder="Teléfono" class="px-3 py-2 border border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                            <input name="address" value={c.address} placeholder="Dirección" class="px-3 py-2 border border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                            <div class="sm:col-span-3 flex gap-2">
+                              <button type="submit" class="px-4 py-2 text-xs font-semibold text-white bg-primary-600 hover:bg-primary-700 rounded-lg transition-all">Guardar Cambios</button>
+                            </div>
+                          </form>
+                        </details>
+                        {/* Mascotas del cliente */}
+                        {clientPets.length > 0 && (
+                          <div class="mt-2 flex flex-wrap gap-2">
+                            {clientPets.map((pet: any) => (
+                              <span class="inline-flex items-center gap-1 px-2 py-1 bg-primary-50 text-primary-700 text-xs font-medium rounded-lg">
+                                {speciesEmoji[pet.species] || '🐾'} {pet.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <form method="POST" class="flex-shrink-0">
+                        <input type="hidden" name="action" value="delete_client" />
+                        <input type="hidden" name="id" value={c.id} />
+                        <button type="submit" onclick="return confirm('¿Eliminar este cliente y todas sus mascotas?')" class="text-xs text-red-400 hover:text-red-600 px-3 py-1 border border-red-200 rounded-lg hover:bg-red-50 transition-all">Eliminar</button>
+                      </form>
+                    </div>
+                  </div>
+                );
+              })}
+              {clients.length === 0 && <p class="text-sm text-gray-400 text-center py-8">No hay clientes registrados</p>}
+            </div>
+          </div>
+        )}
+
+        {/* =================== MASCOTAS =================== */}
+        {tab === 'pets' && (
+          <div>
+            <h2 class="text-2xl font-extrabold mb-6">🐾 Mascotas</h2>
+
+            {/* Agregar mascota */}
+            <details class="bg-white rounded-2xl border border-gray-100 p-6 mb-6">
+              <summary class="cursor-pointer font-bold text-primary-600 text-sm">+ Agregar nueva mascota</summary>
+              <form method="POST" class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input type="hidden" name="action" value="add_pet" />
+                <select name="user_id" required class="sm:col-span-2 px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none bg-white">
+                  <option value="">Seleccionar dueño (cliente)</option>
+                  {clients.map((c: any) => <option value={c.id}>{c.name} — {c.email}</option>)}
+                </select>
+                <input name="name" required placeholder="Nombre de la mascota" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <select name="species" required class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none bg-white">
+                  <option value="">Especie</option>
+                  <option>Perro</option><option>Gato</option><option>Ave</option><option>Conejo</option><option>Hamster</option><option>Pez</option><option>Reptil</option><option>Otro</option>
+                </select>
+                <input name="breed" placeholder="Raza" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <input name="age" type="number" min="0" placeholder="Edad (años)" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <input name="weight" type="number" min="0" step="0.1" placeholder="Peso (kg)" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <button type="submit" class="sm:col-span-2 py-2.5 text-sm font-semibold text-white bg-primary-600 hover:bg-primary-700 rounded-lg transition-all">Guardar Mascota</button>
+              </form>
+            </details>
+
+            {/* Lista de mascotas */}
+            <div class="space-y-4">
+              {allPets.map((pet: any) => {
+                const petRecords = records.filter((r: any) => r.pet_id === pet.id);
+                return (
+                  <div class="bg-white rounded-2xl border border-gray-100 p-5">
+                    <div class="flex items-start gap-4">
+                      <div class="w-14 h-14 rounded-full bg-gradient-to-br from-primary-100 to-blue-100 flex items-center justify-center text-2xl flex-shrink-0">
+                        {speciesEmoji[pet.species] || '🐾'}
+                      </div>
+                      <div class="flex-1 min-w-0">
+                        <details class="group">
+                          <summary class="cursor-pointer">
+                            <span class="font-bold text-lg">{pet.name}</span>
+                            <span class="text-sm text-gray-500 ml-2">{pet.species}{pet.breed ? ` · ${pet.breed}` : ''}</span>
+                            <span class="text-sm text-gray-400 ml-2">{pet.age} años · {pet.weight}kg</span>
+                            <span class="text-xs text-primary-600 ml-2">👤 {pet.owner_name}</span>
+                          </summary>
+
+                          {/* Editar mascota */}
+                          <form method="POST" class="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 bg-gray-50 rounded-lg">
+                            <input type="hidden" name="action" value="update_pet" />
+                            <input type="hidden" name="id" value={pet.id} />
+                            <input name="name" value={pet.name} required placeholder="Nombre" class="px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                            <select name="species" class="px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white">
+                              {['Perro','Gato','Ave','Conejo','Hamster','Pez','Reptil','Otro'].map(s => <option selected={pet.species===s}>{s}</option>)}
+                            </select>
+                            <input name="breed" value={pet.breed} placeholder="Raza" class="px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                            <input name="age" type="number" value={pet.age} placeholder="Edad" class="px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                            <input name="weight" type="number" step="0.1" value={pet.weight} placeholder="Peso" class="px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                            <button type="submit" class="px-4 py-2 text-xs font-semibold text-white bg-primary-600 hover:bg-primary-700 rounded-lg col-span-1">Guardar</button>
+                          </form>
+
+                          {/* Historial médico */}
+                          <div class="mt-3 p-3 bg-blue-50/50 rounded-lg">
+                            <p class="text-xs font-bold text-blue-700 mb-2">📋 Historial Médico ({petRecords.length})</p>
+                            {petRecords.length > 0 ? (
+                              <div class="space-y-1 mb-3">
+                                {petRecords.map((r: any) => (
+                                  <div class="flex items-center gap-2 text-xs p-2 bg-white rounded-lg">
+                                    <span class={`px-2 py-0.5 rounded-full font-semibold ${r.type === 'VACCINE' ? 'bg-green-100 text-green-700' : r.type === 'TREATMENT' ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'}`}>
+                                      {r.type === 'VACCINE' ? '💉 Vacuna' : r.type === 'TREATMENT' ? '💊 Tratamiento' : '📝 Nota'}
+                                    </span>
+                                    <span class="font-semibold">{r.title}</span>
+                                    <span class="text-gray-400">{r.description}</span>
+                                    <span class="text-gray-300 ml-auto">{new Date(r.date).toLocaleDateString('es-MX')}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <p class="text-xs text-gray-400 mb-3">Sin registros médicos</p>
+                            )}
+                            {/* Agregar registro médico */}
+                            <form method="POST" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              <input type="hidden" name="action" value="add_record" />
+                              <input type="hidden" name="pet_id" value={pet.id} />
+                              <select name="type" required class="px-2 py-1.5 border border-gray-200 rounded-lg text-xs bg-white">
+                                <option value="VACCINE">💉 Vacuna</option>
+                                <option value="TREATMENT">💊 Tratamiento</option>
+                                <option value="NOTE">📝 Nota</option>
+                              </select>
+                              <input name="title" required placeholder="Título" class="px-2 py-1.5 border border-gray-200 rounded-lg text-xs" />
+                              <input name="description" placeholder="Descripción" class="px-2 py-1.5 border border-gray-200 rounded-lg text-xs" />
+                              <button type="submit" class="px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg">+ Agregar</button>
+                            </form>
+                          </div>
+                        </details>
+                      </div>
+                      <form method="POST" class="flex-shrink-0">
+                        <input type="hidden" name="action" value="delete_pet" />
+                        <input type="hidden" name="id" value={pet.id} />
+                        <button type="submit" onclick="return confirm('¿Eliminar esta mascota y todos sus registros?')" class="text-xs text-red-400 hover:text-red-600 px-3 py-1 border border-red-200 rounded-lg hover:bg-red-50 transition-all">Eliminar</button>
+                      </form>
+                    </div>
+                  </div>
+                );
+              })}
+              {allPets.length === 0 && <p class="text-sm text-gray-400 text-center py-8">No hay mascotas registradas</p>}
+            </div>
+          </div>
+        )}
+
+        {/* =================== CITAS =================== */}
+        {tab === 'appointments' && (
+          <div>
+            <h2 class="text-2xl font-extrabold mb-6">📅 Citas</h2>
+
+            {/* Mensajes de error */}
+            {errorParam === 'pet_mismatch' && <div class="bg-red-50 text-red-700 text-sm p-3 rounded-xl mb-4 border border-red-100">⚠️ La mascota no pertenece al cliente seleccionado.</div>}
+            {errorParam === 'past_date' && <div class="bg-red-50 text-red-700 text-sm p-3 rounded-xl mb-4 border border-red-100">⚠️ No se puede agendar una cita en una fecha pasada.</div>}
+            {errorParam === 'duplicate' && <div class="bg-red-50 text-red-700 text-sm p-3 rounded-xl mb-4 border border-red-100">⚠️ Ya existe una cita para esta mascota en esa fecha y hora.</div>}
+
+            {/* Agregar cita */}
+            <details class="bg-white rounded-2xl border border-gray-100 p-6 mb-6" id="new-appt-details">
+              <summary class="cursor-pointer font-bold text-primary-600 text-sm">+ Agendar nueva cita</summary>
+              <form method="POST" class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3" id="appt-form">
+                <input type="hidden" name="action" value="add_appointment" />
+                <input type="hidden" name="user_id" id="appt_user_id" required />
+                
+                {/* Buscador de clientes */}
+                <div class="sm:col-span-2 relative" id="client-search-wrapper">
+                  <input type="text" id="client-search-input" placeholder="🔍 Buscar cliente por nombre o email..." autocomplete="off"
+                    class="w-full px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none bg-white" />
+                  <div id="client-search-results" class="hidden absolute z-50 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-xl shadow-xl max-h-56 overflow-y-auto">
+                  </div>
+                  <p id="client-selected-label" class="hidden mt-1 text-xs text-primary-600 font-semibold"></p>
+                </div>
+
+                <select name="pet_id" required id="appt_pet_select" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none bg-white">
+                  <option value="">Primero selecciona un cliente</option>
+                  {allPets.map((p: any) => <option value={p.id} data-owner={p.user_id} class="pet-option">{p.name} ({p.species}) — {p.owner_name}</option>)}
+                </select>
+                <select name="service_id" required class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none bg-white">
+                  <option value="">Servicio</option>
+                  {services.map((s: any) => <option value={s.id}>{s.name} — {'$'}{s.price}</option>)}
+                </select>
+                <input name="date_time" type="datetime-local" required class="appt-datetime sm:col-span-2 px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <textarea name="notes" placeholder="Notas (opcional)" rows="2" class="sm:col-span-2 px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none resize-none"></textarea>
+                <button type="submit" class="sm:col-span-2 py-2.5 text-sm font-semibold text-white bg-primary-600 hover:bg-primary-700 rounded-lg transition-all">Agendar Cita</button>
+              </form>
+            </details>
+
+            {/* Lista de citas */}
+            <div class="space-y-3">
+              {appointments.map((a: any) => (
+                <div class="bg-white rounded-2xl border border-gray-100 p-5">
+                  <div class="flex flex-col sm:flex-row sm:items-center gap-4">
+                    <div class="text-center min-w-[70px] flex-shrink-0">
+                      <p class="text-xs text-gray-400">{new Date(a.date_time).toLocaleDateString('es-MX', {month:'short', year:'numeric'})}</p>
+                      <p class="text-2xl font-extrabold">{new Date(a.date_time).getDate()}</p>
+                      <p class="text-xs text-gray-500 font-semibold">{new Date(a.date_time).toLocaleTimeString('es-MX', {hour:'2-digit',minute:'2-digit'})}</p>
+                    </div>
+                    <div class="flex-1 min-w-0">
+                      <p class="font-bold">{a.service_name}</p>
+                      <p class="text-sm text-gray-500">👤 {a.user_name} · 📞 {a.user_phone || 'Sin tel.'}</p>
+                      <p class="text-sm text-gray-500">{speciesEmoji[a.pet_species] || '🐾'} {a.pet_name} ({a.pet_species || 'N/A'})</p>
+                      {a.notes && <p class="text-xs text-gray-400 mt-1 italic">📝 {a.notes}</p>}
+                    </div>
+                    <div class="flex items-center gap-2 flex-shrink-0 flex-wrap">
+                      {/* Botones de acción según estado */}
+                      {a.status === 'PENDING' && (
+                        <>
+                          <form method="POST">
+                            <input type="hidden" name="action" value="update_appointment" />
+                            <input type="hidden" name="id" value={a.id} />
+                            <input type="hidden" name="notes" value={a.notes || ''} />
+                            <input type="hidden" name="status" value="CONFIRMED" />
+                            <button type="submit" class="text-xs px-3 py-1.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 font-semibold transition-all">✓ Confirmar</button>
+                          </form>
+                          <form method="POST">
+                            <input type="hidden" name="action" value="update_appointment" />
+                            <input type="hidden" name="id" value={a.id} />
+                            <input type="hidden" name="notes" value={a.notes || ''} />
+                            <input type="hidden" name="status" value="CANCELLED" />
+                            <button type="submit" onclick="return confirm('¿Cancelar esta cita?')" class="text-xs px-3 py-1.5 bg-red-100 text-red-700 rounded-lg hover:bg-red-200 font-semibold transition-all">✕ Cancelar</button>
+                          </form>
+                        </>
+                      )}
+                      {a.status === 'CONFIRMED' && (
+                        <>
+                          <form method="POST">
+                            <input type="hidden" name="action" value="update_appointment" />
+                            <input type="hidden" name="id" value={a.id} />
+                            <input type="hidden" name="notes" value={a.notes || ''} />
+                            <input type="hidden" name="status" value="COMPLETED" />
+                            <button type="submit" class="text-xs px-3 py-1.5 bg-green-500 text-white rounded-lg hover:bg-green-600 font-semibold transition-all">✓ Completar</button>
+                          </form>
+                          <form method="POST">
+                            <input type="hidden" name="action" value="update_appointment" />
+                            <input type="hidden" name="id" value={a.id} />
+                            <input type="hidden" name="notes" value={a.notes || ''} />
+                            <input type="hidden" name="status" value="CANCELLED" />
+                            <button type="submit" onclick="return confirm('¿Cancelar esta cita confirmada?')" class="text-xs px-3 py-1.5 bg-red-100 text-red-700 rounded-lg hover:bg-red-200 font-semibold transition-all">✕ Cancelar</button>
+                          </form>
+                        </>
+                      )}
+                      {a.status === 'CANCELLED' && (
+                        <form method="POST">
+                          <input type="hidden" name="action" value="update_appointment" />
+                          <input type="hidden" name="id" value={a.id} />
+                          <input type="hidden" name="notes" value={a.notes || ''} />
+                          <input type="hidden" name="status" value="PENDING" />
+                          <button type="submit" class="text-xs px-3 py-1.5 bg-amber-100 text-amber-700 rounded-lg hover:bg-amber-200 font-semibold transition-all">↩ Reactivar</button>
+                        </form>
+                      )}
+                      {a.status === 'COMPLETED' && (
+                        <span class="text-xs px-3 py-1.5 bg-green-100 text-green-700 rounded-lg font-semibold">✓ Completada</span>
+                      )}
+                      {/* Editar cita completa */}
+                      <button type="button" onclick={`document.getElementById('edit-appt-${a.id}').toggleAttribute('open')`} class="text-xs text-blue-500 hover:text-blue-700 px-2 py-1.5 border border-blue-200 rounded-lg hover:bg-blue-50">✎</button>
+                      {/* Eliminar */}
+                      <form method="POST">
+                        <input type="hidden" name="action" value="delete_appointment" />
+                        <input type="hidden" name="id" value={a.id} />
+                        <button type="submit" onclick="return confirm('¿Eliminar esta cita permanentemente?')" class="text-xs text-red-400 hover:text-red-600 px-2 py-1.5 border border-red-200 rounded-lg hover:bg-red-50">🗑</button>
+                      </form>
+                    </div>
+                  </div>
+                  {/* Formulario edición completa (oculto) */}
+                  <details id={`edit-appt-${a.id}`} class="mt-3">
+                    <summary class="hidden">Editar</summary>
+                    <form method="POST" class="grid grid-cols-1 sm:grid-cols-3 gap-2 p-4 bg-gray-50 rounded-xl">
+                      <input type="hidden" name="action" value="update_appointment" />
+                      <input type="hidden" name="id" value={a.id} />
+                      <div class="sm:col-span-3">
+                        <label class="text-xs font-semibold text-gray-500 mb-1 block">Mascota</label>
+                        <select name="pet_id" required class="edit-pet-select w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white" data-client-id={a.user_id}>
+                          {allPets.filter((p: any) => p.user_id === a.user_id).map((p: any) => (
+                            <option value={p.id} selected={p.id === a.pet_id}>{p.name} ({p.species})</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label class="text-xs font-semibold text-gray-500 mb-1 block">Servicio</label>
+                        <select name="service_id" required class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white">
+                          {services.map((s: any) => <option value={s.id} selected={s.id === a.service_id}>{s.name} — {'$'}{s.price}</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label class="text-xs font-semibold text-gray-500 mb-1 block">Fecha y hora</label>
+                        <input name="date_time" type="datetime-local" required value={new Date(a.date_time).toISOString().slice(0,16)} class="appt-datetime w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                      </div>
+                      <div>
+                        <label class="text-xs font-semibold text-gray-500 mb-1 block">Estado</label>
+                        <select name="status" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white">
+                          {['PENDING','CONFIRMED','COMPLETED','CANCELLED'].map(s => (
+                            <option value={s} selected={a.status===s}>{statusLabels[s]}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div class="sm:col-span-3">
+                        <label class="text-xs font-semibold text-gray-500 mb-1 block">Notas</label>
+                        <textarea name="notes" rows="2" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm resize-none">{a.notes || ''}</textarea>
+                      </div>
+                      <div class="sm:col-span-3">
+                        <button type="submit" class="px-4 py-2 text-xs font-semibold text-white bg-primary-600 hover:bg-primary-700 rounded-lg">Guardar Cambios</button>
+                      </div>
+                    </form>
+                  </details>
+                </div>
+              ))}
+              {appointments.length === 0 && <p class="text-sm text-gray-400 text-center py-8">No hay citas registradas</p>}
+            </div>
+          </div>
+        )}
+
+        {/* =================== PRODUCTOS =================== */}
+        {tab === 'products' && (
+          <div>
+            <h2 class="text-2xl font-extrabold mb-6">📦 Productos</h2>
+            <details class="bg-white rounded-2xl border border-gray-100 p-6 mb-6">
+              <summary class="cursor-pointer font-bold text-primary-600 text-sm">+ Agregar producto</summary>
+              <form method="POST" class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input type="hidden" name="action" value="add_product" />
+                <input name="name" required placeholder="Nombre del producto" class="sm:col-span-2 px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <select name="category_id" required class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none bg-white">
+                  <option value="">Categoría</option>
+                  {categories.map((c: any) => <option value={c.id}>{c.name}</option>)}
+                </select>
+                <input name="price" type="number" step="0.01" required placeholder="Precio" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <input name="stock" type="number" required placeholder="Stock" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <input name="description" placeholder="Descripción" class="px-3 py-2.5 border-2 border-gray-200 rounded-lg text-sm focus:border-primary-400 outline-none" />
+                <button type="submit" class="sm:col-span-2 py-2.5 text-sm font-semibold text-white bg-primary-600 hover:bg-primary-700 rounded-lg">Crear Producto</button>
+              </form>
+            </details>
+            <div class="bg-white rounded-2xl border border-gray-100 overflow-hidden">
+              <div class="overflow-x-auto">
+                <table class="w-full">
+                  <thead><tr class="bg-gray-50"><th class="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Producto</th><th class="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Cat.</th><th class="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Precio</th><th class="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Stock</th><th class="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Actualizar</th></tr></thead>
+                  <tbody>
+                    {products.map((p: any) => (
+                      <tr class="border-t border-gray-100 hover:bg-gray-50">
+                        <td class="px-4 py-3 text-sm font-semibold">{p.name}</td>
+                        <td class="px-4 py-3 text-sm text-gray-500">{p.category_name}</td>
+                        <td class="px-4 py-3 text-sm font-bold text-primary-600">{'$'}{p.price}</td>
+                        <td class="px-4 py-3"><span class={`text-xs font-semibold px-2 py-1 rounded-full ${p.stock<=5?'bg-red-100 text-red-700':'bg-green-100 text-green-700'}`}>{p.stock}</span></td>
+                        <td class="px-4 py-3">
+                          <form method="POST" class="flex gap-1">
+                            <input type="hidden" name="action" value="update_stock" />
+                            <input type="hidden" name="id" value={p.id} />
+                            <input name="stock" type="number" value={p.stock} class="w-16 text-xs border rounded-lg px-2 py-1" />
+                            <button type="submit" class="text-xs px-2 py-1 bg-primary-600 text-white rounded-lg hover:bg-primary-700">✓</button>
+                          </form>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  </main>
+  <script is:inline>
+    document.addEventListener('DOMContentLoaded', () => {
+      // ==== BUSCADOR DE CLIENTES ====
+      const clientsData = JSON.parse(document.getElementById('clients-json')?.textContent || '[]');
+      const searchInput = document.getElementById('client-search-input');
+      const searchResults = document.getElementById('client-search-results');
+      const userIdInput = document.getElementById('appt_user_id');
+      const selectedLabel = document.getElementById('client-selected-label');
+      const petSelect = document.getElementById('appt_pet_select');
+      const allPetOptions = petSelect ? Array.from(petSelect.querySelectorAll('option[data-owner]')) : [];
+
+      function filterPets(clientId) {
+        if (!petSelect) return;
+        petSelect.innerHTML = '';
+        if (!clientId) {
+          const opt = document.createElement('option');
+          opt.value = ''; opt.textContent = 'Primero selecciona un cliente';
+          petSelect.appendChild(opt);
+          return;
+        }
+        const opt = document.createElement('option');
+        opt.value = ''; opt.textContent = 'Seleccionar mascota';
+        petSelect.appendChild(opt);
+        const filtered = allPetOptions.filter(o => o.getAttribute('data-owner') === String(clientId));
+        if (filtered.length === 0) {
+          const noOpt = document.createElement('option');
+          noOpt.value = ''; noOpt.disabled = true;
+          noOpt.textContent = 'Este cliente no tiene mascotas';
+          petSelect.appendChild(noOpt);
+        } else {
+          filtered.forEach(o => petSelect.appendChild(o.cloneNode(true)));
+        }
+        petSelect.value = '';
+      }
+
+      function selectClient(client) {
+        userIdInput.value = client.id;
+        searchInput.value = '';
+        searchResults.classList.add('hidden');
+        selectedLabel.textContent = `✓ ${client.name} — ${client.email}`;
+        selectedLabel.classList.remove('hidden');
+        searchInput.placeholder = client.name;
+        filterPets(client.id);
+      }
+
+      function renderResults(query) {
+        searchResults.innerHTML = '';
+        if (!query || query.length < 1) {
+          searchResults.classList.add('hidden');
+          return;
+        }
+        const q = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const matches = clientsData.filter(c => {
+          const name = c.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+          const email = c.email.toLowerCase();
+          return name.includes(q) || email.includes(q);
+        }).slice(0, 8);
+
+        if (matches.length === 0) {
+          const div = document.createElement('div');
+          div.className = 'px-4 py-3 text-sm text-gray-400';
+          div.textContent = 'No se encontraron clientes';
+          searchResults.appendChild(div);
+        } else {
+          matches.forEach(c => {
+            const div = document.createElement('div');
+            div.className = 'px-4 py-2.5 cursor-pointer hover:bg-primary-50 text-sm transition-colors border-b border-gray-50 last:border-0';
+            div.innerHTML = `<span class="font-semibold">${c.name}</span> <span class="text-gray-400">— ${c.email}</span>`;
+            if (c.phone) div.innerHTML += ` <span class="text-gray-300 text-xs">📞 ${c.phone}</span>`;
+            div.addEventListener('click', () => selectClient(c));
+            searchResults.appendChild(div);
+          });
+        }
+        searchResults.classList.remove('hidden');
+      }
+
+      if (searchInput) {
+        searchInput.addEventListener('input', (e) => renderResults(e.target.value));
+        searchInput.addEventListener('focus', (e) => { if (e.target.value) renderResults(e.target.value); });
+        document.addEventListener('click', (e) => {
+          if (!e.target.closest('#client-search-wrapper')) {
+            searchResults.classList.add('hidden');
+          }
+        });
+      }
+
+      // ==== VALIDAR FORMULARIO ====
+      const apptForm = document.getElementById('appt-form');
+      if (apptForm) {
+        apptForm.addEventListener('submit', (e) => {
+          if (!userIdInput.value) {
+            e.preventDefault();
+            searchInput.focus();
+            searchInput.classList.add('border-red-400');
+            setTimeout(() => searchInput.classList.remove('border-red-400'), 2000);
+          }
+        });
+      }
+
+      // ==== FECHA MÍNIMA ====
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const minDate = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      document.querySelectorAll('.appt-datetime').forEach(input => {
+        input.setAttribute('min', minDate);
+      });
+    });
+  </script>
+  {/* JSON data for client search */}
+  <script type="application/json" id="clients-json" is:inline set:html={JSON.stringify(clients.map((c: any) => ({ id: c.id, name: c.name, email: c.email, phone: c.phone || '' })))} />
+</Base>
